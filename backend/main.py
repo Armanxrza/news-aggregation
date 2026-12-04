@@ -14,7 +14,7 @@ from typing import Any, Literal, Optional
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session, joinedload
 
 import config
@@ -104,6 +104,17 @@ async def crawl_scheduler():
 @app.on_event("startup")
 async def start_crawl_scheduler():
     global crawl_task
+    # Seed only the source catalog at runtime. The build container is ephemeral,
+    # and production must not receive the curated demo articles from scripts.seed.
+    from scripts.seed import seed_sources
+
+    db = database.SessionLocal()
+    try:
+        created, updated = seed_sources(db)
+        logger.info("Source catalog ready (%s created, %s updated)", created, updated)
+    finally:
+        db.close()
+
     if config.ENABLE_CRAWL_SCHEDULER:
         crawl_task = asyncio.create_task(crawl_scheduler())
         logger.info("Crawl scheduler enabled (every %ss)", config.CRAWL_INTERVAL_SECONDS)
@@ -476,13 +487,12 @@ def root():
 @app.get("/health")
 def health(db: Session = Depends(get_db)):
     try:
-        stories = db.query(func.count(Story.id)).scalar() or 0
-        articles = db.query(func.count(Article.id)).scalar() or 0
+        # Keep Render's readiness check cheap even as the database grows.
+        db.execute(text("SELECT 1"))
         return {
             "ok": True,
+            "status": "ok",
             "database": "up",
-            "stories": stories,
-            "articles": articles,
             "scheduler": config.ENABLE_CRAWL_SCHEDULER,
         }
     except Exception as exc:  # noqa: BLE001

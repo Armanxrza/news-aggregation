@@ -206,8 +206,19 @@ class EvalPair(Base):
     notes = Column(Text, nullable=True)
 
 
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+if DATABASE_URL.startswith("sqlite"):
+    connect_args = {"check_same_thread": False, "timeout": 30}
+    engine = create_engine(DATABASE_URL, connect_args=connect_args)
+else:
+    # Avoid stale managed-Postgres connections across Render sleep/restarts and
+    # keep health checks from handing requests a dead pooled connection.
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        pool_size=5,
+        max_overflow=5,
+    )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

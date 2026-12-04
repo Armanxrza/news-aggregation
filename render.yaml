@@ -8,8 +8,8 @@ services:
     rootDir: backend
     plan: free
     region: oregon
-    buildCommand: "pip install -r requirements.txt && python -m scripts.seed"
-    startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT"
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1 --limit-concurrency 40 --timeout-keep-alive 5"
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
@@ -19,7 +19,7 @@ services:
       - key: FRAMING_ENABLED
         value: "false"
       - key: ANALYZE_ON_CRAWL
-        value: "false"
+        value: "true"
       - key: EVENT_RERANKER_ENABLED
         value: "false"
       - key: NEPALI_NER_ENABLED
@@ -33,7 +33,11 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: ENABLE_CRAWL_SCHEDULER
-        value: "true"
+        value: "false"
+      - key: CRAWL_ENTRIES_PER_FEED
+        value: "8"
+      - key: REQUEST_TIMEOUT
+        value: "8"
 
   # ============================================================================
   # 2. SajhaNews Frontend Web (Next.js / Node.js)
@@ -45,7 +49,7 @@ services:
     plan: free
     region: oregon
     buildCommand: "npm install --legacy-peer-deps && npm run build"
-    startCommand: "npx next start -p $PORT"
+    startCommand: "npm start -- --hostname 0.0.0.0 -p $PORT"
     envVars:
       - key: NODE_VERSION
         value: 20.18.0

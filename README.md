@@ -74,8 +74,8 @@ Authorized admins can merge stories, split articles, move an article, correct a 
 
 - Set `ADMIN_AUTH_DISABLED=false`, use a generated `ADMIN_API_KEY`, and restrict `CORS_ORIGINS` to the frontend origin.
 - Configure `DATABASE_URL` to a persistent managed database. SQLite on an ephemeral web-service filesystem can lose articles on restart.
-- The current Render blueprint disables model weights on the free-sized API process to avoid memory exhaustion. That deployment still runs event-frame matching and uses embeddings only when enabled on a suitably sized instance.
-- The in-process scheduler runs only while the API process is alive. A sleeping free web service is not an always-on crawler; reliable continuous collection needs an always-on worker or scheduled job and shared persistent storage.
+- The current Render blueprint keeps heavyweight transformer weights disabled on the free-sized API process. It uses the bundled, CPU-light bilingual framing classifier and conservative event-frame matching; multilingual embeddings and transformer reranking require a larger instance.
+- The Render API does not start a full crawl during boot. Trigger crawls from the Admin page; the in-process scheduler can be enabled on a suitably sized, always-on instance. A sleeping free web service is not an always-on crawler, and reliable scheduled collection needs a separate worker or cron job plus shared persistent storage.
 - RSS article text is stored as inert text, and no arbitrary page-scraping URL or article-provided prompt is sent to a generative model.
 - Story summaries are extractive and attributed to their source. Claim statuses are cross-outlet consistency assistance, not independent fact-checker verdicts.
 
