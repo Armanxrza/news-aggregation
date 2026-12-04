@@ -10,6 +10,10 @@ export const API_BASE = (
 ).replace(/\/+$/, "");
 
 export const ADMIN_KEY_STORAGE = "sajhanews_admin_key";
+export const AUTH_TOKEN_STORAGE = "sajhanews_auth_token";
+
+/** A story is only listed publicly once this many independent outlets cover it. */
+export const MIN_PUBLIC_SOURCES = 3;
 
 // ---------------------------------------------------------------------------
 // DTOs
@@ -295,14 +299,25 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(
-      typeof err.detail === "string" ? err.detail : `Request failed: ${res.status}`,
-    );
+    let message = `Request failed: ${res.status}`;
+    if (typeof err.detail === "string") message = err.detail;
+    else if (Array.isArray(err.detail) && typeof err.detail[0]?.msg === "string") {
+      message = err.detail[0].msg;
+    }
+    throw new Error(message);
   }
   return res.json() as Promise<T>;
 }
 
-/** Client-side admin requests with X-Admin-Key from localStorage. */
+export function getStoredAuthToken(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(AUTH_TOKEN_STORAGE) || "";
+}
+
+/**
+ * Client-side admin requests. Sends the shared X-Admin-Key when one is saved
+ * and the signed-in session token, so either an admin key or an admin account works.
+ */
 export async function adminFetch<T>(
   path: string,
   init: RequestInit = {},
@@ -313,12 +328,68 @@ export async function adminFetch<T>(
     (typeof window !== "undefined"
       ? localStorage.getItem(ADMIN_KEY_STORAGE)
       : null);
+  const token = getStoredAuthToken();
   const headers = new Headers(init.headers);
   if (key) headers.set("X-Admin-Key", key);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   return apiFetch<T>(path, { ...init, headers });
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in
+// ---------------------------------------------------------------------------
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  avatar_url: string | null;
+  is_admin: boolean;
+  has_password: boolean;
+  has_google: boolean;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AuthUser;
+}
+
+export interface AuthConfig {
+  google_client_id: string | null;
+  registration_open: boolean;
+}
+
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return apiFetch<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function fetchAuthConfig(): Promise<AuthConfig> {
+  return apiFetch<AuthConfig>("/api/auth/config");
+}
+
+export function registerAccount(email: string, password: string, name: string): Promise<AuthSession> {
+  return postJson<AuthSession>("/api/auth/register", { email, password, name });
+}
+
+export function loginWithPassword(email: string, password: string): Promise<AuthSession> {
+  return postJson<AuthSession>("/api/auth/login", { email, password });
+}
+
+export function loginWithGoogle(credential: string): Promise<AuthSession> {
+  return postJson<AuthSession>("/api/auth/google", { credential });
+}
+
+export function fetchCurrentUser(token: string): Promise<{ user: AuthUser }> {
+  return apiFetch<{ user: AuthUser }>("/api/auth/me", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }
 
 export function getStoredAdminKey(): string {
@@ -399,6 +470,7 @@ export async function fetchSearch(
 ): Promise<SearchResultDTO> {
   const url = new URL(`${API_BASE}/api/search`);
   url.searchParams.set("q", q);
+  url.searchParams.set("min_sources", String(MIN_PUBLIC_SOURCES));
   if (lang && lang.toLowerCase() !== "all") {
     url.searchParams.set("lang", lang);
   }
@@ -423,7 +495,9 @@ export async function fetchCrawlRuns(limit = 20): Promise<CrawlRunDTO[]> {
   return apiFetch(`/api/crawl-runs?limit=${limit}`);
 }
 
-export async function triggerCrawl(adminKey?: string | null): Promise<{ message: string }> {
+export async function triggerCrawl(
+  adminKey?: string | null,
+): Promise<{ message: string; started?: boolean }> {
   if (typeof window !== "undefined") {
     return adminFetch("/api/crawl", { method: "POST" }, adminKey);
   }
@@ -431,6 +505,40 @@ export async function triggerCrawl(adminKey?: string | null): Promise<{ message:
   const headers: HeadersInit = {};
   if (key) headers["X-Admin-Key"] = key;
   return apiFetch("/api/crawl", { method: "POST", headers });
+}
+
+export interface AutoCrawlStatus {
+  enabled: boolean;
+  interval_minutes: number;
+  min_interval_minutes: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  running: boolean;
+  job: string | null;
+  last_crawl: {
+    started_at: string | null;
+    status: string | null;
+    articles_new: number | null;
+  } | null;
+}
+
+export async function fetchAutoCrawl(adminKey?: string | null): Promise<AutoCrawlStatus> {
+  return adminFetch("/api/auto-crawl", {}, adminKey);
+}
+
+export async function updateAutoCrawl(
+  payload: { enabled?: boolean; interval_minutes?: number },
+  adminKey?: string | null,
+): Promise<AutoCrawlStatus> {
+  return adminFetch(
+    "/api/auto-crawl",
+    { method: "PUT", body: JSON.stringify(payload) },
+    adminKey,
+  );
+}
+
+export async function triggerRecluster(adminKey?: string | null): Promise<{ message: string }> {
+  return adminFetch("/api/recluster", { method: "POST" }, adminKey);
 }
 
 export async function createSource(

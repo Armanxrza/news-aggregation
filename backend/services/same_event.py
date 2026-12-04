@@ -10,8 +10,20 @@ figures. Cross-lingual paraphrases with no shared words are not guessed.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from dataclasses import dataclass
+from functools import lru_cache
+from math import log
+from typing import Iterable
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+# cluster_method prefixes written by services.clustering. Clusters decided on
+# wording and names (or by an admin) are kept whole. Clusters decided on event
+# frames are re-checked below, where lead text also counts as a link, so
+# outlets that word one event differently stay together.
+KEEP_WHOLE_CLUSTER_PREFIXES = ("lexical-event", "admin_")
+LEAD_LINKED_CLUSTER_PREFIXES = ("event-frame", "new_story_event_frame")
 
 _SUFFIXES = (
     "हरूको",
@@ -191,8 +203,13 @@ def same_event(left: str, right: str) -> bool:
     return len(content_shared) >= 4 and containment >= 0.45
 
 
-def _component_map(headlines: list[str]) -> dict[int, list[int]]:
+def _component_map(
+    headlines: list[str],
+    docs: list[ArticleDoc] | None = None,
+) -> dict[int, list[int]]:
+    """Group headlines linked by `same_event`, or by lexical lead overlap when `docs` is given."""
     parent = list(range(len(headlines)))
+    index_for_docs = LexicalIndex(docs) if docs else None
 
     def find(index: int) -> int:
         while parent[index] != index:
@@ -202,7 +219,10 @@ def _component_map(headlines: list[str]) -> dict[int, list[int]]:
 
     for i in range(len(headlines)):
         for j in range(i + 1, len(headlines)):
-            if same_event(headlines[i], headlines[j]):
+            linked = same_event(headlines[i], headlines[j]) or bool(
+                docs and index_for_docs and match_documents(docs[i], docs[j], index_for_docs)
+            )
+            if linked:
                 ri, rj = find(i), find(j)
                 if ri != rj:
                     parent[rj] = ri
@@ -244,7 +264,21 @@ def focus_coverage(
             "source_count": 0,
         }
 
-    groups = list(_component_map(headlines).values())
+    method = cluster_method or ""
+    if method.startswith(KEEP_WHOLE_CLUSTER_PREFIXES):
+        # The clustering step already weighed names, places, dates and wording
+        # for these stories. Outlets that frame one event differently use
+        # different headlines, so re-filtering by headline words here would
+        # discard exactly the coverage the feed exists to compare.
+        return _summarize(articles, list(range(len(articles))), headlines, preferred)
+
+    docs = None
+    if method.startswith(LEAD_LINKED_CLUSTER_PREFIXES):
+        docs = [
+            make_doc(headline, getattr(article, "content_text", None))
+            for headline, article in zip(headlines, articles)
+        ]
+    groups = list(_component_map(headlines, docs).values())
     largest = max(groups, key=lambda group: (len(group), -group[0]))
     if len(largest) >= 2:
         chosen = largest
@@ -268,6 +302,15 @@ def focus_coverage(
             if not chosen:
                 chosen = [0]
 
+    return _summarize(articles, chosen, headlines, preferred)
+
+
+def _summarize(
+    articles: list,
+    chosen: list[int],
+    headlines: list[str],
+    preferred: str | None,
+) -> tuple[list, dict]:
     kept = [articles[index] for index in chosen]
     if preferred and any(_matches(headlines[index], preferred) for index in chosen):
         display = preferred
@@ -290,3 +333,154 @@ def focus_coverage(
         "bias_note": None if sufficient else "Not enough related coverage to show bias.",
         "source_count": len(source_ids),
     }
+
+
+# ── Rarity-weighted lexical matching ───────────────────────────────────────────
+# Different outlets word one event differently. Names, places, numbers and unusual
+# terms count for more than words found in most headlines. Callers still apply the
+# hard conflict checks (different location or year) before trusting a match.
+
+LEAD_CHARS = 320
+MAX_ARTICLES_PER_STORY = 8
+
+# Minimum evidence for a body-text match when headlines are not already the
+# same event by the stricter headline check.
+MIN_SHARED_TERMS = 3
+MIN_SHARED_TERMS_WITH_NUMBER = 2
+MIN_SCORE = 0.34
+MIN_SCORE_WITH_NUMBER = 0.28
+STRONG_SHARED_TERMS = 6
+STRONG_MIN_SCORE = 0.22
+UNION_MIN_SHARED_TERMS = 4
+UNION_MIN_SCORE = 0.45
+UNION_MIN_HEAD_TERMS = 2
+# Two stories are one event when a new report strongly matches both.
+STORY_BRIDGE_SCORE = 0.4
+
+
+@dataclass(frozen=True)
+class ArticleDoc:
+    headline: str
+    head: frozenset[str]
+    body: frozenset[str]
+
+
+@dataclass(frozen=True)
+class LexicalMatch:
+    score: float
+    shared_terms: tuple[str, ...]
+    reason: str
+
+
+@lru_cache(maxsize=16384)
+def _make_doc(headline: str, lead: str) -> ArticleDoc:
+    head = frozenset(stems(headline))
+    body = frozenset(head | stems(lead))
+    return ArticleDoc(headline=headline, head=head, body=body)
+
+
+def make_doc(headline: str | None, lead: str | None) -> ArticleDoc:
+    """Stem sets for one article. Cached because every crawl re-reads recent stories."""
+    return _make_doc((headline or "").strip(), (lead or "")[:LEAD_CHARS])
+
+
+def _is_number(token: str) -> bool:
+    return token.isdigit() and len(token) >= 2
+
+
+class LexicalIndex:
+    """Document frequencies over the candidate pool, used to weight rare terms."""
+
+    def __init__(self, docs: Iterable[ArticleDoc]):
+        self.count = 0
+        self.df: Counter[str] = Counter()
+        for doc in docs:
+            self.count += 1
+            self.df.update(doc.body)
+
+    def weight(self, token: str) -> float:
+        if token.isdigit() and len(token) < 2:
+            return 0.0
+        return log((self.count + 1) / (self.df.get(token, 0) + 1)) + 1.0
+
+    def total(self, tokens: Iterable[str]) -> float:
+        return sum(self.weight(token) for token in tokens)
+
+
+def match_documents(new: ArticleDoc, old: ArticleDoc, index: LexicalIndex) -> LexicalMatch | None:
+    shared = new.body & old.body
+    if not shared:
+        return None
+    shared_terms = sorted(shared)
+    shared_words = [t for t in shared_terms if not t.isdigit()]
+    shared_numbers = [t for t in shared_terms if _is_number(t)]
+    denominator = min(index.total(new.body), index.total(old.body))
+    score = index.total(shared) / denominator if denominator else 0.0
+
+    # Two different figures in the headlines usually mean a different data point.
+    new_numbers = {t for t in new.head if _is_number(t)}
+    old_numbers = {t for t in old.head if _is_number(t)}
+    number_conflict = bool(new_numbers and old_numbers and not (new_numbers & old_numbers))
+
+    if same_event(new.headline, old.headline):
+        return LexicalMatch(max(score, 0.6), tuple(shared_terms[:12]), "Headlines describe the same reported event.")
+
+    head_overlap = [t for t in (new.head & old.head) if not t.isdigit()]
+    if not head_overlap:
+        return None
+    required_words = MIN_SHARED_TERMS + (2 if number_conflict else 0)
+    if len(shared_words) >= required_words and score >= MIN_SCORE:
+        return LexicalMatch(score, tuple(shared_terms[:12]), "Headlines and lead text share distinctive terms.")
+    # Long leads dilute the score, so many shared terms also count on their own.
+    if (
+        not number_conflict
+        and len(shared_words) >= STRONG_SHARED_TERMS
+        and score >= STRONG_MIN_SCORE
+    ):
+        return LexicalMatch(score, tuple(shared_terms[:12]), "Both reports share many distinctive terms.")
+    if (
+        not number_conflict
+        and shared_numbers
+        and len(shared_words) >= MIN_SHARED_TERMS_WITH_NUMBER
+        and score >= MIN_SCORE_WITH_NUMBER
+    ):
+        return LexicalMatch(score, tuple(shared_terms[:12]), "Shared names and the same figures appear in both reports.")
+    return None
+
+
+def _match_story_union(new: ArticleDoc, story_docs: list[ArticleDoc], index: LexicalIndex) -> LexicalMatch | None:
+    """Compare a new article with everything the story already says, with stricter limits.
+
+    Short headlines often share too few words with any single report, but share
+    several with the story as a whole (teams, venue, officials named elsewhere).
+    """
+    if len(story_docs) < 2:
+        return None
+    union_head = frozenset().union(*(doc.head for doc in story_docs))
+    union_body = frozenset().union(*(doc.body for doc in story_docs))
+    shared = new.body & union_body
+    shared_words = sorted(t for t in shared if not t.isdigit())
+    # The headline itself must name at least two of the story's terms; otherwise a
+    # short unrelated article swallows the story's whole vocabulary by accident.
+    head_shared = [t for t in (new.head & union_head) if not t.isdigit()]
+    if len(shared_words) < UNION_MIN_SHARED_TERMS or len(head_shared) < UNION_MIN_HEAD_TERMS:
+        return None
+    denominator = min(index.total(new.body), index.total(union_body))
+    score = index.total(shared) / denominator if denominator else 0.0
+    if score < UNION_MIN_SCORE:
+        return None
+    return LexicalMatch(score, tuple(sorted(shared)[:12]), "The report shares distinctive terms with the story's coverage so far.")
+
+
+def best_story_match(
+    new: ArticleDoc,
+    story_docs: list[ArticleDoc],
+    index: LexicalIndex,
+) -> LexicalMatch | None:
+    best: LexicalMatch | None = None
+    for old in story_docs[:MAX_ARTICLES_PER_STORY]:
+        match = match_documents(new, old, index)
+        if match and (best is None or match.score > best.score):
+            best = match
+    return best or _match_story_union(new, story_docs[:MAX_ARTICLES_PER_STORY], index)
+

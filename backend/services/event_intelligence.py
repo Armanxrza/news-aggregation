@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from services.nepal import extract_entities
@@ -107,12 +108,28 @@ def normalize_for_analysis(text: str) -> str:
     return value.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
 
 
+_DEVANAGARI = "\u0900-\u097f"
+# Nepali attaches case endings to nouns (सुनको, सुनसहित); short stems must be
+# followed by one of them or end the word, or "सुन" would match "सुनिता".
+_NEPALI_SUFFIXES = "को|का|की|मा|ले|लाई|बाट|सहित|हरू|हरु|हरूको|हरुको|हरूले|हरुले|हरूमा|हरुमा|सँग|देखि|सम्म|भन्दा|पनि|नै"
+_SHORT_ALIAS_LENGTH = 4
+
+
+@lru_cache(maxsize=2048)
+def _alias_pattern(alias: str) -> re.Pattern[str]:
+    body = re.escape(alias)
+    start = rf"(?<![{_DEVANAGARI}])"
+    if len(alias) <= _SHORT_ALIAS_LENGTH:
+        return re.compile(rf"{start}{body}(?:{_NEPALI_SUFFIXES})?(?![{_DEVANAGARI}])")
+    return re.compile(f"{start}{body}")
+
+
 def _matches(text: str, aliases: tuple[str, ...]) -> bool:
     for alias in aliases:
         if alias.startswith((r"\b", "(?=")):
             if re.search(alias, text, re.IGNORECASE):
                 return True
-        elif alias and alias in text:
+        elif alias and _alias_pattern(alias).search(text):
             return True
     return False
 

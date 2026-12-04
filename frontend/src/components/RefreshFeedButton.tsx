@@ -1,26 +1,30 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { triggerCrawl, getStoredAdminKey } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { getStoredAdminKey, triggerCrawl } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
+/** Crawl-now shortcut. Only admins (account or saved API key) see it. */
 export function RefreshFeedButton() {
   const router = useRouter();
+  const { user } = useAuth();
+  const [hasKey, setHasKey] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState<"idle" | "ok" | "error" | "auth">("idle");
+  const [status, setStatus] = useState<"idle" | "ok" | "busy" | "error">("idle");
+
+  useEffect(() => {
+    setHasKey(getStoredAdminKey().length > 0);
+  }, []);
+
+  if (!user?.is_admin && !hasKey) return null;
 
   async function handleRefresh() {
     setLoading(true);
     setStatus("idle");
     try {
-      const key = getStoredAdminKey();
-      if (!key) {
-        setStatus("auth");
-        setLoading(false);
-        return;
-      }
-      await triggerCrawl(key);
-      setStatus("ok");
+      const res = await triggerCrawl(getStoredAdminKey() || undefined);
+      setStatus(res.started === false ? "busy" : "ok");
       setTimeout(() => {
         router.refresh();
         setLoading(false);
@@ -31,40 +35,30 @@ export function RefreshFeedButton() {
     }
   }
 
-  const label =
-    loading
-      ? "Crawling…"
-      : status === "ok"
-        ? "Crawl started"
+  const label = loading
+    ? "Crawling…"
+    : status === "ok"
+      ? "Crawl started"
+      : status === "busy"
+        ? "Already running"
         : status === "error"
           ? "Crawl failed"
-          : status === "auth"
-            ? "Set admin key"
-            : "Refresh feed";
-
-  const alert = status === "error" || status === "auth";
+          : "Refresh feed";
 
   return (
-    <div className="flex flex-col items-end gap-1">
-      <button
-        id="refresh-feed-btn"
-        type="button"
-        onClick={handleRefresh}
-        disabled={loading}
-        title="POST /api/crawl — requires admin key in Admin page"
-        className={`border px-3 py-1.5 text-sm disabled:opacity-60 ${
-          alert
-            ? "border-accent text-accent"
-            : "border-foreground/25 bg-surface text-foreground hover:border-foreground"
-        }`}
-      >
-        {label}
-      </button>
-      {status === "auth" && (
-        <a href="/admin" className="text-[11px] text-foreground/70 underline underline-offset-2">
-          Add API key on Admin
-        </a>
-      )}
-    </div>
+    <button
+      id="refresh-feed-btn"
+      type="button"
+      onClick={handleRefresh}
+      disabled={loading}
+      title="Start a crawl now (admin only)"
+      className={`border px-3 py-1.5 text-sm disabled:opacity-60 ${
+        status === "error"
+          ? "border-accent text-accent"
+          : "border-foreground/25 bg-surface text-foreground hover:border-foreground"
+      }`}
+    >
+      {label}
+    </button>
   );
 }

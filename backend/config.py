@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -33,14 +34,35 @@ CORS_ORIGINS = [
     if o.strip()
 ]
 
+# Sign-in. AUTH_SECRET signs session tokens; without it a key derived from the
+# admin key is used so sessions still cannot be forged without a server secret.
+AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip() or hashlib.sha256(
+    f"sajhanews-auth:{ADMIN_API_KEY}".encode("utf-8")
+).hexdigest()
+AUTH_TOKEN_TTL_HOURS = int(os.getenv("AUTH_TOKEN_TTL_HOURS", "168"))
+ADMIN_EMAILS = {
+    e.strip().casefold() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
+}
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "true").lower() == "true"
+
+# The home feed only scans articles from this many recent days.
+FEED_MAX_AGE_DAYS = max(1, int(os.getenv("FEED_MAX_AGE_DAYS", "14")))
+
 # Ingestion
 ENABLE_CRAWL_SCHEDULER = os.getenv("ENABLE_CRAWL_SCHEDULER", "false").lower() == "true"
 CRAWL_INTERVAL_SECONDS = int(os.getenv("CRAWL_INTERVAL_SECONDS", "900"))
-CRAWL_ENTRIES_PER_FEED = int(os.getenv("CRAWL_ENTRIES_PER_FEED", "20"))
+CRAWL_ENTRIES_PER_FEED = int(os.getenv("CRAWL_ENTRIES_PER_FEED", "30"))
+CRAWL_FETCH_WORKERS = max(1, int(os.getenv("CRAWL_FETCH_WORKERS", "6")))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "12"))
 USER_AGENT = os.getenv(
     "USER_AGENT",
-    "SajhaNewsBot/2.0 (+https://localhost; Nepal news aggregation; contact=local)",
+    "Mozilla/5.0 (compatible; SajhaNewsBot/3.0; Nepal news aggregation; +https://sajhanews-frontend.onrender.com)",
+)
+# Several Nepali outlets answer unknown bots with 403; the crawler retries once with this.
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 
 # AI / models — never claim Nepal fine-tuning unless FINETUNED_MODEL_PATH is set

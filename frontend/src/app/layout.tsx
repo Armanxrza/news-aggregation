@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Source_Sans_3, Source_Serif_4 } from "next/font/google";
 import Link from "next/link";
+import { AuthStatus } from "@/components/AuthStatus";
 import { SiteNav } from "@/components/SiteNav";
+import { AuthProvider } from "@/lib/auth";
 import "./globals.css";
 
 const sourceSans = Source_Sans_3({
@@ -26,6 +28,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="en" className={`${sourceSans.variable} ${sourceSerif.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col bg-background text-foreground">
+        <AuthProvider>
         <header className="border-b border-foreground bg-background">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-1 pt-6">
@@ -35,7 +38,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
               >
                 <span className="text-accent">S</span>ajhaNews
               </Link>
-              <p className="text-sm text-foreground/60">Nepal coverage, compared</p>
+              <div className="flex items-baseline gap-5">
+                <p className="hidden text-sm text-foreground/60 sm:block">Nepal coverage, compared</p>
+                <AuthStatus />
+              </div>
             </div>
             <div className="mt-3 h-px w-10 bg-accent" aria-hidden="true" />
             <SiteNav />
@@ -63,6 +69,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             </Link>
           </p>
         </footer>
+        </AuthProvider>
       </body>
     </html>
   );

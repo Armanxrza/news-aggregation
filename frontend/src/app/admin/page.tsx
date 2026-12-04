@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useEffect, useCallback, type FormEvent } from "react";
 import {
   API_BASE,
   ADMIN_KEY_STORAGE,
   createSource,
   deleteSource,
+  fetchAutoCrawl,
   fetchCrawlRuns,
   fetchSources,
   fetchStats,
@@ -18,12 +20,25 @@ import {
   resetDatabase,
   setStoredAdminKey,
   triggerCrawl,
+  triggerRecluster,
+  updateAutoCrawl,
   updateSource,
+  type AutoCrawlStatus,
   type CrawlRunDTO,
   type SourceDTO,
   type StatsDTO,
 } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { cn, formatTimeAgo } from "@/lib/utils";
+
+const AUTO_CRAWL_INTERVALS = [5, 10, 15, 30, 60, 180, 360, 720, 1440];
+
+function intervalLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes === 60) return "1 hour";
+  if (minutes < 1440) return `${minutes / 60} hours`;
+  return "24 hours";
+}
 
 const fieldClass =
   "w-full border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-foreground";
@@ -56,7 +71,12 @@ function Toast({ msg, onDismiss }: { msg: ToastMsg; onDismiss: () => void }) {
 }
 
 export default function AdminPanel() {
+  const { user, ready: authReady } = useAuth();
   const [adminKey, setAdminKey] = useState("");
+  const [autoCrawl, setAutoCrawl] = useState<AutoCrawlStatus | null>(null);
+  const [statusTime, setStatusTime] = useState(0);
+  const [autoCrawlBusy, setAutoCrawlBusy] = useState(false);
+  const [reclusterBusy, setReclusterBusy] = useState(false);
   const [sources, setSources] = useState<SourceDTO[]>([]);
   const [stats, setStats] = useState<StatsDTO | null>(null);
   const [crawlRuns, setCrawlRuns] = useState<CrawlRunDTO[]>([]);
@@ -120,6 +140,66 @@ export default function AdminPanel() {
     refreshData();
   }, [refreshData]);
 
+  // Admin access comes from a signed-in admin account or a saved API key.
+  const canAdmin = Boolean(user?.is_admin) || adminKey.trim().length > 0;
+
+  const refreshAutoCrawl = useCallback(async () => {
+    if (!canAdmin) {
+      setAutoCrawl(null);
+      return;
+    }
+    try {
+      setAutoCrawl(await fetchAutoCrawl(adminKey.trim() || undefined));
+      setStatusTime(Date.now());
+    } catch {
+      setAutoCrawl(null);
+    }
+  }, [canAdmin, adminKey]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    void refreshAutoCrawl();
+    // Poll so the running state and next-run time stay current.
+    const timer = setInterval(() => void refreshAutoCrawl(), 10000);
+    return () => clearInterval(timer);
+  }, [authReady, refreshAutoCrawl]);
+
+  const changeAutoCrawl = async (payload: { enabled?: boolean; interval_minutes?: number }) => {
+    setAutoCrawlBusy(true);
+    try {
+      const next = await updateAutoCrawl(payload, adminKey.trim() || undefined);
+      setAutoCrawl(next);
+      setStatusTime(Date.now());
+      if (payload.enabled !== undefined) {
+        toast("success", payload.enabled ? "Auto crawl is on." : "Auto crawl is off.");
+      }
+    } catch (err: unknown) {
+      toast("error", err instanceof Error ? err.message : "Could not update auto crawl.");
+    } finally {
+      setAutoCrawlBusy(false);
+    }
+  };
+
+  const handleRecluster = async () => {
+    if (
+      !window.confirm(
+        "Re-cluster all stories?\n\nEvery story is rebuilt from the stored articles using the current matching rules. Manual merges and splits are not preserved.",
+      )
+    ) {
+      return;
+    }
+    setReclusterBusy(true);
+    try {
+      const res = await triggerRecluster(adminKey.trim() || undefined);
+      toast("success", res.message);
+      setTimeout(refreshData, 5000);
+    } catch (err: unknown) {
+      toast("error", err instanceof Error ? err.message : "Re-cluster failed.");
+    } finally {
+      setReclusterBusy(false);
+    }
+  };
+
   function saveAdminKey() {
     setStoredAdminKey(adminKey);
     toast("success", "Admin key saved to localStorage.");
@@ -176,16 +256,17 @@ export default function AdminPanel() {
   };
 
   const handleCrawl = async () => {
-    if (!adminKey.trim()) {
-      toast("error", "Save an admin API key first.");
+    if (!canAdmin) {
+      toast("error", "Sign in as an admin or save an admin API key first.");
       return;
     }
     setCrawlState("running");
     try {
-      await triggerCrawl(adminKey);
+      const res = await triggerCrawl(adminKey.trim() || undefined);
       setCrawlState("done");
-      toast("success", "Crawl started in background.");
+      toast(res.started === false ? "info" : "success", res.message);
       setTimeout(refreshData, 3000);
+      setTimeout(() => void refreshAutoCrawl(), 1000);
     } catch (err: unknown) {
       setCrawlState("error");
       toast("error", err instanceof Error ? err.message : "Crawl failed.");
@@ -258,6 +339,21 @@ export default function AdminPanel() {
           </button>
           <button
             type="button"
+            onClick={() => void changeAutoCrawl({ enabled: !autoCrawl?.enabled })}
+            disabled={!autoCrawl || autoCrawlBusy}
+            aria-pressed={autoCrawl?.enabled ?? false}
+            title={canAdmin ? "Crawl all feeds on a schedule" : "Sign in as an admin to use auto crawl"}
+            className={cn(
+              "border px-4 py-2 text-sm disabled:opacity-50",
+              autoCrawl?.enabled
+                ? "border-foreground bg-foreground text-background"
+                : "border-foreground text-foreground hover:bg-foreground hover:text-background",
+            )}
+          >
+            {autoCrawl?.enabled ? "Auto crawl: ON" : "Auto crawl: OFF"}
+          </button>
+          <button
+            type="button"
             onClick={handleCrawl}
             disabled={crawlState === "running"}
             className={cn(
@@ -274,11 +370,107 @@ export default function AdminPanel() {
         </div>
       </header>
 
+      <section className="space-y-3 border border-border bg-surface p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Auto crawl</h2>
+            <p className="mt-1 max-w-xl text-xs text-foreground/55">
+              Fetches every active feed on a schedule and groups matching coverage into stories. Only
+              stories reported by 3 or more outlets appear on the public feed.
+            </p>
+          </div>
+          {autoCrawl && (
+            <span
+              className={cn(
+                "border px-2 py-1 text-xs font-semibold uppercase tracking-wide",
+                autoCrawl.running ? "border-accent text-accent" : "border-foreground/25 text-foreground/60",
+              )}
+            >
+              {autoCrawl.running ? `Running: ${autoCrawl.job ?? "job"}` : autoCrawl.enabled ? "Scheduled" : "Off"}
+            </span>
+          )}
+        </div>
+
+        {!canAdmin ? (
+          <p className="text-sm text-foreground/65">
+            <Link href="/signin?next=/admin" className="underline underline-offset-4">
+              Sign in as an admin
+            </Link>{" "}
+            or save the admin API key below to control auto crawl.
+          </p>
+        ) : !autoCrawl ? (
+          <p className="text-sm text-foreground/55">Loading auto crawl status…</p>
+        ) : (
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3 text-sm">
+            <label className="space-y-1">
+              <span className="block text-xs font-semibold uppercase tracking-wide text-foreground/50">Every</span>
+              <select
+                value={autoCrawl.interval_minutes}
+                disabled={autoCrawlBusy}
+                onChange={(e) => void changeAutoCrawl({ interval_minutes: Number(e.target.value) })}
+                className={cn(fieldClass, "w-auto")}
+              >
+                {AUTO_CRAWL_INTERVALS.filter((m) => m >= autoCrawl.min_interval_minutes).map((m) => (
+                  <option key={m} value={m}>
+                    {intervalLabel(m)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
+              <dt className="text-foreground/50">Last run</dt>
+              <dd>{autoCrawl.last_run_at ? formatTimeAgo(autoCrawl.last_run_at) : "Never"}</dd>
+              <dt className="text-foreground/50">Next run</dt>
+              <dd>
+                {autoCrawl.enabled
+                  ? autoCrawl.next_run_at && new Date(autoCrawl.next_run_at).getTime() > statusTime
+                    ? `in ${Math.max(1, Math.round((new Date(autoCrawl.next_run_at).getTime() - statusTime) / 60000))} min`
+                    : "next check"
+                  : "—"}
+              </dd>
+              <dt className="text-foreground/50">Last result</dt>
+              <dd>
+                {autoCrawl.last_crawl
+                  ? `${autoCrawl.last_crawl.status ?? "—"} · ${autoCrawl.last_crawl.articles_new ?? 0} new`
+                  : "—"}
+              </dd>
+            </dl>
+            <button
+              type="button"
+              onClick={handleRecluster}
+              disabled={reclusterBusy || autoCrawl.running}
+              title="Rebuild all stories from stored articles with the current matching rules"
+              className="border border-foreground px-3 py-1.5 text-xs font-semibold hover:bg-foreground hover:text-background disabled:opacity-50"
+            >
+              {reclusterBusy ? "Starting…" : "Re-cluster stories"}
+            </button>
+          </div>
+        )}
+        <p className="text-xs text-foreground/45">
+          Free hosting puts idle servers to sleep. Keep the schedule running with the included GitHub
+          Actions workflow (see README → Auto crawl).
+        </p>
+      </section>
+
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold">Admin API key</h2>
+        <h2 className="text-sm font-semibold">Admin access</h2>
         <p className="text-xs text-foreground/55">
-          Stored as <code>{ADMIN_KEY_STORAGE}</code> — sent as <code>X-Admin-Key</code> on protected
-          routes.
+          {user?.is_admin ? (
+            <>Signed in as <strong>{user.email}</strong> with admin access. The API key below is optional.</>
+          ) : user ? (
+            <>
+              Signed in as {user.email}, which is not an admin account. Admin sign-in uses an address listed in{" "}
+              <code>ADMIN_EMAILS</code> on the server together with Google sign-in; otherwise use the API key below.
+            </>
+          ) : (
+            <>
+              <Link href="/signin?next=/admin" className="underline underline-offset-4">
+                Sign in
+              </Link>{" "}
+              with an admin account, or use the API key. The key is stored as <code>{ADMIN_KEY_STORAGE}</code> and
+              sent as <code>X-Admin-Key</code> on protected routes.
+            </>
+          )}
         </p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input

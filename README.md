@@ -55,6 +55,20 @@ Backend docs are at `http://127.0.0.1:8000/docs`; the UI is at `http://localhost
 
 Set `ADMIN_API_KEY` in `backend/.env`, then use the Admin page or send `X-Admin-Key` to `POST /api/crawl`. For a local-only demo, `ADMIN_AUTH_DISABLED=true` can be set while binding the API to localhost. Keep it false on any shared or public service.
 
+### Only stories with 3+ sources are public
+
+The home page, bias view and search request `min_sources=3`. A story counts a source once, ignoring syndicated duplicates. Reports are grouped with the structured event frame plus a rarity-weighted wording match (shared names, places, figures in the headline and first lines), so outlets that word one event differently still land in the same story. More feeds (see `backend/data/nepal_sources.json`) means more overlap. After upgrading, open **Admin → Auto crawl → Re-cluster stories** once to regroup existing articles.
+
+### Sign-in
+
+- Readers can create an account with email and password, or use Google when `GOOGLE_CLIENT_ID` is set (Google Cloud Console → Credentials → OAuth client ID, type *Web application*, add your frontend URL as an authorized JavaScript origin).
+- Admin access comes from either the `X-Admin-Key` API key, or a Google-verified account whose email is in `ADMIN_EMAILS` (comma separated). Passwords never grant admin rights by email address, and those addresses cannot be registered with a password.
+- Set `AUTH_SECRET` (Render generates one) so sessions survive restarts. Set `ALLOW_REGISTRATION=false` to close sign-up.
+
+### Auto crawl
+
+The Admin page has an **Auto crawl** switch and interval (5 minutes to 24 hours). The setting is stored in the database. Render's free web service sleeps when idle, so the switch alone cannot wake it: the included workflow `.github/workflows/auto-crawl.yml` runs every 15 minutes, wakes the API and calls `POST /api/auto-crawl/tick`, which crawls only if Auto crawl is on and the interval has elapsed. Add two repository secrets: `SAJHA_API_URL` (for example `https://sajhanews-api.onrender.com`) and `ADMIN_API_KEY` (the API service's key). The schedule needs a persistent `DATABASE_URL`.
+
 ## Evaluation and regression tests
 
 ```powershell

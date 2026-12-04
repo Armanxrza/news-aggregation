@@ -206,6 +206,32 @@ class EvalPair(Base):
     notes = Column(Text, nullable=True)
 
 
+class User(Base):
+    """Signed-in reader. Admin rights come from `is_admin` or a Google-verified ADMIN_EMAILS address."""
+
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    name = Column(String(255), nullable=True)
+    password_hash = Column(String(512), nullable=True)  # null for Google-only accounts
+    google_sub = Column(String(255), nullable=True, unique=True)
+    avatar_url = Column(String(2048), nullable=True)
+    is_admin = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class AppSetting(Base):
+    """Small key/value store for runtime switches such as Auto Crawl."""
+
+    __tablename__ = "app_settings"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
 if DATABASE_URL.startswith("sqlite"):
     connect_args = {"check_same_thread": False, "timeout": 30}
     engine = create_engine(DATABASE_URL, connect_args=connect_args)
@@ -235,6 +261,20 @@ def _json_loads(value: Optional[str], default: Any = None) -> Any:
         return json.loads(value)
     except json.JSONDecodeError:
         return default
+
+
+def get_setting(db: Any, key: str, default: Optional[str] = None) -> Optional[str]:
+    row = db.query(AppSetting).filter(AppSetting.key == key).first()
+    return row.value if row is not None and row.value is not None else default
+
+
+def set_setting(db: Any, key: str, value: Optional[str]) -> None:
+    row = db.query(AppSetting).filter(AppSetting.key == key).first()
+    if row is None:
+        db.add(AppSetting(key=key, value=value))
+    else:
+        row.value = value
+    db.commit()
 
 
 def init_db() -> None:

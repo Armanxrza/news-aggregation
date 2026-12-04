@@ -10,7 +10,7 @@ from collections import Counter
 from typing import Any
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from config import (
     CLUSTER_CANDIDATE_LIMIT,
@@ -18,13 +18,22 @@ from config import (
     CLUSTER_TIME_WINDOW_HOURS,
     CLUSTER_UPDATE_WINDOW_HOURS,
 )
-from database import Article, Story
+from database import Article, Claim, Story
 from services.embedding import cosine, embed_text, model_id, storage_to_vector, vector_to_storage
 from services.event_intelligence import classify_event_relationship, extract_event_frame
 from services.framing import rerank_event_relationships
+from services.same_event import (
+    MAX_ARTICLES_PER_STORY,
+    STORY_BRIDGE_SCORE,
+    ArticleDoc,
+    LexicalIndex,
+    best_story_match,
+    make_doc,
+)
 
 logger = logging.getLogger(__name__)
 _FALLBACK_MODEL = "local-hash-tfidf-fallback-v2"
+LEXICAL_METHOD = "lexical-event-match"
 
 
 def _json(raw: str | None, default: Any) -> Any:
@@ -134,6 +143,7 @@ def _candidate_stories(db: Session, published_at: datetime.datetime) -> list[Sto
     # flows. Production articles are retrieved primarily by publication time.
     return (
         db.query(Story)
+        .options(selectinload(Story.articles))
         .filter(
             or_(
                 Story.id.in_(story_ids),
@@ -144,6 +154,28 @@ def _candidate_stories(db: Session, published_at: datetime.datetime) -> list[Sto
         .limit(CLUSTER_CANDIDATE_LIMIT)
         .all()
     )
+
+
+def _stories_conflict(left: Story, right: Story) -> bool:
+    """True when two stories name different specific places or years."""
+    left_frame, right_frame = _story_frame(left), _story_frame(right)
+    for key in ("locations", "years"):
+        a, b = set(left_frame.get(key) or []), set(right_frame.get(key) or [])
+        if a and b and not (a & b):
+            return True
+    return False
+
+
+def _absorb_story(db: Session, target: Story, other: Story) -> None:
+    """Move every article and claim from `other` into `target`, then drop `other`."""
+    db.query(Article).filter(Article.story_id == other.id).update({Article.story_id: target.id})
+    db.query(Claim).filter(Claim.story_id == other.id).update({Claim.story_id: target.id})
+    if other.title_is_corrected and not target.title_is_corrected:
+        target.ai_headline = other.ai_headline
+        target.title_is_corrected = True
+    db.delete(other)
+    db.flush()
+    db.expire(target, ["articles"])
 
 
 def _merge_related_ids(story: Story, new_ids: set[int]) -> None:
@@ -180,6 +212,19 @@ def get_or_create_story(
     related_story_ids: set[int] = set()
     all_relations: list[dict[str, Any]] = []
     candidate_rows: list[dict[str, Any]] = []
+    lexical_rows: list[dict[str, Any]] = []
+
+    new_doc = make_doc(headline, content)
+    story_docs: dict[int, list[ArticleDoc]] = {}
+    for story in candidates:
+        if story.id is None:
+            continue
+        docs = [
+            make_doc(a.original_headline, a.content_text)
+            for a in list(story.articles or [])[:MAX_ARTICLES_PER_STORY]
+        ]
+        story_docs[story.id] = docs or [make_doc(story.ai_headline, "")]
+    lexical_index = LexicalIndex(doc for docs in story_docs.values() for doc in docs)
 
     for story in candidates:
         if story.id is None:
@@ -207,9 +252,27 @@ def get_or_create_story(
         all_relations.append({"story_id": story.id, **relation})
         if relation["relationship"] == "DIRECTLY_RELATED_EVENT":
             related_story_ids.add(story.id)
+
+        signals = relation.get("signals") or {}
+        structured_match = relation["relationship"] in {"SAME_EVENT", "EVENT_UPDATE"}
+
+        # Second opinion for outlets that word one event differently. Hard
+        # conflicts (another location or year, stale coverage) still veto it.
+        lexical = None
+        old_years = set(old_frame.get("years") or [])
+        new_years = set(frame.get("years") or [])
+        year_conflict = bool(old_years and new_years and not (old_years & new_years))
+        within_window = gap is None or gap <= CLUSTER_TIME_WINDOW_HOURS
+        if within_window and not year_conflict and not signals.get("location_conflict"):
+            lexical = best_story_match(new_doc, story_docs.get(story.id, []), lexical_index)
+            # A different action family is soft evidence against; ask for more overlap.
+            if lexical and signals.get("action_conflict") and lexical.score < 0.5:
+                lexical = None
+        if lexical and not structured_match:
+            lexical_rows.append({"story": story, "relation": relation, "lexical": lexical})
+
         # A reranking score combines embedding relevance with event identity.
         # Hash/TF fallback vectors never participate in the merge decision.
-        signals = relation.get("signals") or {}
         event_score = (
             0.28 * bool(signals.get("action_match"))
             + 0.24 * bool(signals.get("shared_locations"))
@@ -219,8 +282,17 @@ def get_or_create_story(
         )
         semantic_score = float(semantic_similarity or 0.0) if semantic_available else 0.0
         rank = 0.68 * float(relation.get("confidence") or 0) + 0.20 * event_score + 0.12 * semantic_score
-        if relation["relationship"] in {"SAME_EVENT", "EVENT_UPDATE"}:
+        if structured_match:
             if semantic_available and semantic_score < CLUSTER_SIMILARITY_THRESHOLD and event_score < 0.62:
+                continue
+            specific_anchor = (
+                signals.get("shared_locations")
+                or signals.get("shared_event_objects")
+                or signals.get("shared_time_markers")
+            )
+            if not semantic_available and not specific_anchor and lexical is None:
+                # A shared institution (e.g. "Supreme Court") plus a generic
+                # action is not one event: US and Nepali court stories share both.
                 continue
             candidate_rows.append({
                 "story": story,
@@ -277,6 +349,35 @@ def get_or_create_story(
         if row["rank"] > best_rank:
             best_story, best_match, best_rank = row["story"], relation, row["rank"]
 
+    if best_story is None and lexical_rows:
+        top = max(lexical_rows, key=lambda row: row["lexical"].score)
+        lexical = top["lexical"]
+        base_signals = dict(top["relation"].get("signals") or {})
+        base_signals.update({
+            "lexical_score": round(lexical.score, 4),
+            "lexical_terms": list(lexical.shared_terms),
+        })
+        best_story = top["story"]
+        best_rank = float(lexical.score)
+        # A report that strongly matches two stories shows they are one event
+        # that was split earlier (headlines too short to link on their own).
+        for row in lexical_rows:
+            other = row["story"]
+            if other.id == best_story.id or row["lexical"].score < STORY_BRIDGE_SCORE:
+                continue
+            if lexical.score < STORY_BRIDGE_SCORE or _stories_conflict(best_story, other):
+                continue
+            _absorb_story(db, best_story, other)
+        best_match = {
+            "relationship": "SAME_EVENT",
+            "confidence": round(min(0.95, max(0.55, lexical.score)), 4),
+            "evidence": [
+                f"{lexical.reason} Shared terms: {', '.join(lexical.shared_terms[:8])}.",
+            ],
+            "signals": base_signals,
+            "method": LEXICAL_METHOD,
+        }
+
     if best_story and best_match:
         old = storage_to_vector(best_story.embedding)
         article_count = len(best_story.articles or [])
@@ -303,7 +404,9 @@ def get_or_create_story(
         if not best_story.title_is_corrected:
             best_story.ai_headline = _event_title(merged_frame, best_story.ai_headline)
         best_story.updated_at = datetime.datetime.utcnow()
-        best_story.cluster_method = "event-frame+multilingual-embedding" if semantic_available else "event-frame-conservative"
+        best_story.cluster_method = best_match.get("method") or (
+            "event-frame+multilingual-embedding" if semantic_available else "event-frame-conservative"
+        )
         best_story.cluster_relationship = best_match["relationship"]
         best_story.cluster_confidence = round(float(best_match.get("confidence") or best_rank), 4)
         best_story.cluster_evidence_json = json.dumps(
@@ -387,6 +490,11 @@ def rebuild_story_embedding(db: Session, story: Story) -> None:
 def recluster_all(db: Session) -> dict[str, int]:
     """Rebuild event clusters from stored articles; admin-only and destructive."""
     articles = db.query(Article).order_by(Article.published_at.asc().nullsfirst(), Article.id.asc()).all()
+    # Detach children first: PostgreSQL enforces the story foreign keys that
+    # SQLite ignores, so deleting stories with attached rows would fail.
+    db.query(Claim).update({Claim.story_id: None})
+    db.query(Article).update({Article.story_id: None})
+    db.expire_all()
     db.query(Story).delete()
     db.commit()
 
@@ -405,6 +513,7 @@ def recluster_all(db: Session) -> dict[str, int]:
             topics=topics,
         )
         article.story_id = story.id
+        db.query(Claim).filter(Claim.article_id == article.id).update({Claim.story_id: story.id})
         assigned += 1
     db.commit()
     return {"articles_reassigned": assigned, "stories": db.query(Story).count()}

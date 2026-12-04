@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -76,7 +77,9 @@ _FALLBACK_SOURCES: list[dict] = [
     },
 ]
 
-HEADERS = {"User-Agent": config.USER_AGENT}
+_ACCEPT = "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5"
+HEADERS = {"User-Agent": config.USER_AGENT, "Accept": _ACCEPT}
+BROWSER_HEADERS = {"User-Agent": config.BROWSER_USER_AGENT, "Accept": _ACCEPT}
 
 
 def load_source_catalog() -> list[dict]:
@@ -264,8 +267,13 @@ def fetch_feed(rss_url: str) -> bytes:
     """Fetch a configured feed with bounded retry and exponential backoff."""
     last_error: Exception | None = None
     for attempt in range(3):
+        # Some outlets answer unknown bots with 403; later attempts present a
+        # browser User-Agent so those feeds are not silently lost.
+        headers = HEADERS if attempt == 0 else BROWSER_HEADERS
         try:
-            response = requests.get(rss_url, headers=HEADERS, timeout=config.REQUEST_TIMEOUT)
+            response = requests.get(rss_url, headers=headers, timeout=config.REQUEST_TIMEOUT)
+            if response.status_code in {403, 406} and attempt < 2:
+                continue
             if response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
                 retry_after = response.headers.get("Retry-After")
                 delay = min(8.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0.5 * (2 ** attempt)
@@ -281,6 +289,24 @@ def fetch_feed(rss_url: str) -> bytes:
     if last_error:
         raise last_error
     raise RuntimeError("Feed request failed after retries")
+
+
+def prefetch_feeds(urls: dict[int, str]) -> dict[int, bytes | Exception]:
+    """Fetch feeds in parallel. Each value is the feed body or the error raised."""
+
+    def fetch_one(url: str) -> bytes | Exception:
+        try:
+            if not feed_url_is_safe(url):
+                raise ValueError("RSS URL must use public HTTP(S) and cannot target a local host")
+            return fetch_feed(url)
+        except Exception as exc:  # noqa: BLE001 - reported per feed by the caller
+            return exc
+
+    if not urls:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(config.CRAWL_FETCH_WORKERS, len(urls))) as pool:
+        futures = {source_id: pool.submit(fetch_one, url) for source_id, url in urls.items()}
+        return {source_id: future.result() for source_id, future in futures.items()}
 
 
 def is_near_duplicate(title: str, existing_titles: list[str], threshold: float = 0.92) -> bool:
@@ -415,15 +441,20 @@ def crawl_rss() -> dict:
 
     per_feed_limit = config.CRAWL_ENTRIES_PER_FEED
 
+    # Download every feed concurrently; parsing, clustering, and database
+    # writes below stay sequential so only one session mutates stories.
+    fetched = prefetch_feeds({source.id: feed_fetch_url(source.rss_url or "") for source in sources})
+
     for source in sources:
         rss_url = feed_fetch_url(source.rss_url or "")
         feeds_attempted += 1
-        print(f"\n[*] Fetching {source.name} ({rss_url}) ...")
+        print(f"\n[*] Reading {source.name} ({rss_url}) ...")
 
         try:
-            if not feed_url_is_safe(rss_url):
-                raise ValueError("RSS URL must use public HTTP(S) and cannot target a local host")
-            feed = feedparser.parse(fetch_feed(rss_url))
+            outcome = fetched[source.id]
+            if isinstance(outcome, Exception):
+                raise outcome
+            feed = feedparser.parse(outcome)
         except Exception as exc:
             feeds_failed += 1
             msg = str(exc)

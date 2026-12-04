@@ -8,18 +8,18 @@ import json
 import logging
 import os
 import re
-from threading import Lock
 from typing import Any, Literal, Optional
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session, joinedload
 
 import config
-import crawler
 import database
+import jobs
+from auth_routes import router as auth_router
 from database import (
     AnalysisRun,
     Article,
@@ -31,8 +31,10 @@ from database import (
     _json_dumps,
     _json_loads,
 )
+from deps import get_db, require_admin
+from scripts.seed import seed_demo_story, seed_eval_pairs, seed_sources
 from services.claims import analyze_article_claims
-from services.clustering import recluster_all
+from services.nepal import ensure_entity_file
 from services.same_event import event_score, focus_coverage
 from services.bias import analyze_political_bias
 from services.framing import (
@@ -57,7 +59,6 @@ app = FastAPI(
 )
 
 crawl_task = None
-crawl_lock = Lock()
 
 app.add_middleware(
     CORSMiddleware,
@@ -66,48 +67,27 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
+
+AUTO_CRAWL_POLL_SECONDS = 30
 
 
-def get_db():
-    db = database.SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def require_admin(x_admin_key: Optional[str] = Header(default=None)) -> None:
-    expected = config.ADMIN_API_KEY
-    # Allow unauthenticated only when explicitly disabled for local demos
-    if os.getenv("ADMIN_AUTH_DISABLED", "false").lower() == "true":
-        return
-    if not x_admin_key or x_admin_key != expected:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Key")
-
-
-def run_crawl_job():
-    if not crawl_lock.acquire(blocking=False):
-        logger.info("Crawl already running; skip")
-        return
-    try:
-        crawler.crawl_rss()
-    finally:
-        crawl_lock.release()
-
-
-async def crawl_scheduler():
+async def auto_crawl_loop():
+    """Wake periodically; crawl only when the admin's Auto Crawl switch is on and due."""
+    await asyncio.sleep(10)
     while True:
-        await asyncio.to_thread(run_crawl_job)
-        await asyncio.sleep(config.CRAWL_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(jobs.run_auto_crawl_if_due)
+        except Exception:  # noqa: BLE001 - the loop must survive a failed crawl
+            logger.exception("Auto crawl tick failed")
+        await asyncio.sleep(AUTO_CRAWL_POLL_SECONDS)
 
 
 @app.on_event("startup")
-async def start_crawl_scheduler():
+async def start_background_services():
     global crawl_task
     # Seed only the source catalog at runtime. The build container is ephemeral,
     # and production must not receive the curated demo articles from scripts.seed.
-    from scripts.seed import seed_sources
-
     db = database.SessionLocal()
     try:
         created, updated = seed_sources(db)
@@ -115,13 +95,11 @@ async def start_crawl_scheduler():
     finally:
         db.close()
 
-    if config.ENABLE_CRAWL_SCHEDULER:
-        crawl_task = asyncio.create_task(crawl_scheduler())
-        logger.info("Crawl scheduler enabled (every %ss)", config.CRAWL_INTERVAL_SECONDS)
+    crawl_task = asyncio.create_task(auto_crawl_loop())
 
 
 @app.on_event("shutdown")
-async def stop_crawl_scheduler():
+async def stop_background_services():
     if crawl_task:
         crawl_task.cancel()
 
@@ -672,7 +650,10 @@ def list_stories(
     min_sources: int = Query(1, ge=1),
     db: Session = Depends(get_db),
 ):
-    # Prefetch article aggregates to avoid N+1 and full ORM graph for every story
+    # Prefetch article aggregates to avoid N+1 and full ORM graph for every story.
+    # Only a short lead of each article is read and only the recent window is
+    # scanned, so the free-tier instance stays fast as the archive grows.
+    cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=config.FEED_MAX_AGE_DAYS)
     article_rows = (
         db.query(
             Article.story_id,
@@ -684,13 +665,14 @@ def list_stories(
             Article.government_framing,
             Article.political_bias,
             Article.original_headline,
-            Article.content_text,
+            func.substr(Article.content_text, 1, 500).label("content_text"),
             Article.duplicate_of_id,
             Source.name.label("source_name"),
             Source.language.label("source_language"),
         )
         .join(Source, Source.id == Article.source_id)
         .filter(Article.story_id.isnot(None))
+        .filter(or_(Article.published_at.is_(None), Article.published_at >= cutoff))
         .all()
     )
     by_story: dict[int, list[Any]] = {}
@@ -750,7 +732,11 @@ def list_stories(
             ).casefold()
             if search_l not in hay:
                 continue
-        if len({a.source_id for a in articles_proxy}) < min_sources:
+        # Count independent outlets, matching the `source_count` shown on the card.
+        independent_sources = {
+            a.source_id for a in articles_proxy if not getattr(a, "duplicate_of_id", None)
+        }
+        if len(independent_sources) < min_sources:
             continue
 
         dto = story_to_dto(story, articles_proxy, meta)
@@ -880,6 +866,7 @@ def search(
     q: str = Query(..., min_length=1),
     lang: Optional[str] = None,
     limit: int = Query(30, ge=1, le=100),
+    min_sources: int = Query(1, ge=1),
     db: Session = Depends(get_db),
 ):
     term = f"%{q.strip()}%"
@@ -900,9 +887,10 @@ def search(
     articles = article_q.order_by(Article.published_at.desc().nullslast()).limit(limit).all()
 
     story_q = db.query(Story).filter(Story.ai_headline.ilike(term)).limit(limit).all()
+    story_dtos = [story_to_dto(s) for s in story_q]
     return {
         "query": q,
-        "stories": [story_to_dto(s) for s in story_q],
+        "stories": [s for s in story_dtos if s["source_count"] >= min_sources],
         "articles": [article_to_dto(a) for a in articles],
     }
 
@@ -1230,6 +1218,7 @@ def merge_stories(
         .filter(Article.story_id == source.id)
         .update({Article.story_id: target.id})
     )
+    db.query(Claim).filter(Claim.story_id == source.id).update({Claim.story_id: target.id})
     db.add(
         StoryCorrection(
             action="merge",
@@ -1338,11 +1327,14 @@ def move_article(
 @app.post("/api/recluster")
 @app.post("/recluster")
 def recluster(
-    db: Session = Depends(get_db),
+    background_tasks: BackgroundTasks,
     _: None = Depends(require_admin),
 ):
-    result = recluster_all(db)
-    return result
+    """Rebuild every story from stored articles. Runs in the background."""
+    if jobs.is_busy():
+        raise HTTPException(409, "Another job is running. Try again when it finishes.")
+    background_tasks.add_task(jobs.run_recluster_job)
+    return {"message": "Re-clustering started in background"}
 
 
 @app.get("/api/crawl-runs")
@@ -1371,8 +1363,62 @@ def trigger_crawl(
     background_tasks: BackgroundTasks,
     _: None = Depends(require_admin),
 ):
-    background_tasks.add_task(run_crawl_job)
-    return {"message": "Crawl started in background"}
+    if jobs.is_busy():
+        return {"message": f"A {jobs.job_status()['job']} job is already running", "started": False}
+    background_tasks.add_task(jobs.run_crawl_job)
+    return {"message": "Crawl started in background", "started": True}
+
+
+class AutoCrawlBody(BaseModel):
+    enabled: Optional[bool] = None
+    interval_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+
+
+def _auto_crawl_payload(db: Session) -> dict[str, Any]:
+    last_run = db.query(CrawlRun).order_by(CrawlRun.started_at.desc()).first()
+    return {
+        **jobs.read_auto_crawl(db),
+        **jobs.job_status(),
+        "min_interval_minutes": jobs.MIN_INTERVAL_MINUTES,
+        "last_crawl": {
+            "started_at": last_run.started_at.isoformat() + "Z" if last_run and last_run.started_at else None,
+            "status": last_run.status if last_run else None,
+            "articles_new": last_run.articles_new if last_run else None,
+        } if last_run else None,
+    }
+
+
+@app.get("/api/auto-crawl")
+def get_auto_crawl(db: Session = Depends(get_db), _: None = Depends(require_admin)):
+    return _auto_crawl_payload(db)
+
+
+@app.put("/api/auto-crawl")
+def update_auto_crawl(
+    body: AutoCrawlBody,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    jobs.write_auto_crawl(db, enabled=body.enabled, interval_minutes=body.interval_minutes)
+    return _auto_crawl_payload(db)
+
+
+@app.post("/api/auto-crawl/tick")
+def auto_crawl_tick(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_admin),
+):
+    """Cron-friendly: crawl only if Auto Crawl is on and the interval has elapsed.
+
+    Free hosting sleeps idle web services, so an external scheduler (see
+    .github/workflows/auto-crawl.yml) calls this to wake the API and honour
+    the Auto Crawl switch set in the Admin panel.
+    """
+    due, reason, state = jobs.check_auto_crawl_due(db)
+    if due:
+        background_tasks.add_task(jobs.run_auto_crawl_if_due)
+    return {"started": due, "reason": reason, "enabled": state["enabled"], "next_run_at": state["next_run_at"]}
 
 
 # Backward-compatible list shape: some clients expect a bare array.
@@ -1386,7 +1432,9 @@ def list_stories_raw(
     limit: int = 20,
     db: Session = Depends(get_db),
 ):
-    payload = list_stories(topic=topic, lang=lang, search=search, skip=skip, limit=limit, db=db)
+    payload = list_stories(
+        topic=topic, lang=lang, search=search, skip=skip, limit=limit, min_sources=1, db=db
+    )
     return payload["items"]
 
 
@@ -1396,9 +1444,6 @@ def reset_database(
     db: Session = Depends(get_db),
     _: None = Depends(require_admin),
 ):
-    from scripts.seed import seed_demo_story, seed_eval_pairs, seed_sources
-    from services.nepal import ensure_entity_file
-
     db.query(StoryCorrection).delete()
     db.query(AnalysisRun).delete()
     db.query(CrawlRun).delete()

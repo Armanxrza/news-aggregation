@@ -1,0 +1,60 @@
+name: Auto crawl
+
+# Render's free web service sleeps when idle, so its in-process timer cannot be
+# relied on. This job wakes the API and asks it to crawl *if* Auto Crawl is
+# switched on in the Admin panel and the saved interval has elapsed.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   SAJHA_API_URL  e.g. https://sajhanews-api.onrender.com  (no trailing slash)
+#   ADMIN_API_KEY  the same value as the API service's ADMIN_API_KEY
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: auto-crawl
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check configuration
+        env:
+          SAJHA_API_URL: ${{ secrets.SAJHA_API_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          if [ -z "$SAJHA_API_URL" ] || [ -z "$ADMIN_API_KEY" ]; then
+            echo "::error::Set the SAJHA_API_URL and ADMIN_API_KEY repository secrets."
+            exit 1
+          fi
+
+      - name: Wake the API
+        env:
+          SAJHA_API_URL: ${{ secrets.SAJHA_API_URL }}
+        run: |
+          # A cold start on the free tier can take a minute or two.
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if curl --fail --silent --show-error --max-time 60 "$SAJHA_API_URL/api/health" > /dev/null; then
+              echo "API is up (attempt $attempt)."
+              exit 0
+            fi
+            echo "API not ready yet (attempt $attempt); retrying in 15s."
+            sleep 15
+          done
+          echo "::error::The API did not become healthy."
+          exit 1
+
+      - name: Run auto crawl tick
+        env:
+          SAJHA_API_URL: ${{ secrets.SAJHA_API_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          curl --fail --silent --show-error --max-time 60 \
+            -X POST \
+            -H "X-Admin-Key: $ADMIN_API_KEY" \
+            "$SAJHA_API_URL/api/auto-crawl/tick"
+          echo

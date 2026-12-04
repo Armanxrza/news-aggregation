@@ -30,14 +30,30 @@ services:
         value: "false"
       - key: ADMIN_API_KEY
         generateValue: true
+      # Use a persistent Postgres URL (e.g. a free Render/Neon/Supabase database).
+      # SQLite on a web service is wiped on every deploy, which loses all stories.
       - key: DATABASE_URL
         sync: false
+      # Auto Crawl is switched on/off from the Admin panel. The in-process timer
+      # only works while the free service is awake; .github/workflows/auto-crawl.yml
+      # wakes it and calls POST /api/auto-crawl/tick on a schedule.
       - key: ENABLE_CRAWL_SCHEDULER
         value: "false"
       - key: CRAWL_ENTRIES_PER_FEED
-        value: "8"
+        value: "30"
+      - key: CRAWL_FETCH_WORKERS
+        value: "4"
       - key: REQUEST_TIMEOUT
-        value: "8"
+        value: "10"
+      # Sign-in. Anyone listed in ADMIN_EMAILS (comma separated) becomes an admin
+      # after registering or signing in with that email.
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: ADMIN_EMAILS
+        sync: false
+      # Optional: enables "Sign in with Google" (OAuth Web client ID).
+      - key: GOOGLE_CLIENT_ID
+        sync: false
 
   # ============================================================================
   # 2. SajhaNews Frontend Web (Next.js / Node.js)

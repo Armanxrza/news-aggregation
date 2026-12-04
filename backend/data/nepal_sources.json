@@ -93,7 +93,9 @@
     "rss_url": "https://nagariknews.nagariknetwork.com/feed",
     "language": "ne",
     "category": "Nepal",
-    "perspective_label": "not_independently_rated"
+    "perspective_label": "not_independently_rated",
+    "is_active": false,
+    "transparency_notes": "Disabled: no public RSS feed is currently available."
   },
   {
     "name": "BBC Nepali",
@@ -116,7 +118,7 @@
   {
     "name": "Nepal Press",
     "domain": "nepalpress.com",
-    "rss_url": "https://www.nepalpress.com/feed",
+    "rss_url": "https://www.nepalpress.com/rss",
     "language": "ne",
     "category": "Nepal",
     "perspective_label": "not_independently_rated"
@@ -127,6 +129,94 @@
     "rss_url": "https://www.bizmandu.com/feed",
     "language": "ne",
     "category": "Business",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Khabarhub",
+    "domain": "khabarhub.com",
+    "rss_url": "https://www.khabarhub.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Nepal Khabar",
+    "domain": "nepalkhabar.com",
+    "rss_url": "https://nepalkhabar.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Reporters Nepal",
+    "domain": "reportersnepal.com",
+    "rss_url": "https://www.reportersnepal.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Himal Khabar",
+    "domain": "himalkhabar.com",
+    "rss_url": "https://www.himalkhabar.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Baahrakhari",
+    "domain": "baahrakhari.com",
+    "rss_url": "https://baahrakhari.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Nepal Samaya",
+    "domain": "nepalsamaya.com",
+    "rss_url": "https://www.nepalsamaya.com/feed",
+    "language": "ne",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Online Khabar English",
+    "domain": "english.onlinekhabar.com",
+    "rss_url": "https://english.onlinekhabar.com/feed",
+    "language": "en",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Khabarhub English",
+    "domain": "english.khabarhub.com",
+    "rss_url": "https://english.khabarhub.com/feed",
+    "language": "en",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "The Himalayan Times",
+    "domain": "thehimalayantimes.com",
+    "rss_url": "https://thehimalayantimes.com/rssFeed/nepal",
+    "language": "en",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Kathmandu Tribune",
+    "domain": "kathmandutribune.com",
+    "rss_url": "https://kathmandutribune.com/feed",
+    "language": "en",
+    "category": "Nepal",
+    "perspective_label": "not_independently_rated"
+  },
+  {
+    "name": "Nepal Live Today",
+    "domain": "nepallivetoday.com",
+    "rss_url": "https://www.nepallivetoday.com/feed",
+    "language": "en",
+    "category": "Nepal",
     "perspective_label": "not_independently_rated"
   }
 ]
