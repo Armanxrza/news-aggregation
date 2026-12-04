@@ -38,7 +38,7 @@ export default async function BiasExplorerPage({
     const [dist, overview, storiesPage, modelInfo] = await Promise.all([
       fetchCoverageDistribution(),
       fetchAnalyticsOverview(),
-      fetchStories({ limit: 8, min_sources: 2 }),
+      fetchStories({ limit: 8, min_sources: 3 }),
       fetchFramingModel().catch(() => null),
     ]);
     if (modelInfo?.metrics?.holdout_macro_f1 != null) {

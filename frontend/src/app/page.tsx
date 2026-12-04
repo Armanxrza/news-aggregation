@@ -21,7 +21,14 @@ export default async function Home({
   };
 
   try {
-    pageData = await fetchStories({ topic, lang, search, skip, limit: pageSize });
+    pageData = await fetchStories({
+      topic,
+      lang,
+      search,
+      skip,
+      limit: pageSize,
+      min_sources: 3,
+    });
   } catch {
     fetchError = true;
   }
