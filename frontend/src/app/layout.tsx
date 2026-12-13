@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Source_Sans_3, Source_Serif_4 } from "next/font/google";
 import Link from "next/link";
 import { AuthStatus } from "@/components/AuthStatus";
+import { MobileBottomNav } from "@/components/MobileBottomNav";
 import { SiteNav } from "@/components/SiteNav";
 import { AuthProvider } from "@/lib/auth";
 import "./globals.css";
@@ -44,11 +45,15 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
               </div>
             </div>
             <div className="mt-3 h-px w-10 bg-accent" aria-hidden="true" />
-            <SiteNav />
+            <div className="hidden sm:block">
+              <SiteNav />
+            </div>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-8 pb-24 sm:px-6 sm:py-8">{children}</main>
+
+        <MobileBottomNav />
 
         <footer className="border-t border-foreground/20 py-6 text-center text-xs text-foreground/55">
           <p>
