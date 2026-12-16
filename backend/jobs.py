@@ -1,16 +1,18 @@
 """Background jobs (crawl, re-cluster) and the Auto Crawl schedule.
 
 Only one heavy job runs at a time. The Auto Crawl switch and interval live in
-the database so an admin can change them from the UI, they survive restarts,
-and an external pinger (see .github/workflows/auto-crawl.yml) honours them.
+the database so an admin can change them from the UI and they survive restarts.
 """
 
 from __future__ import annotations
 
 import datetime
 import logging
+from contextlib import contextmanager
 from threading import Lock
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
+
+from sqlalchemy import text
 
 import config
 import crawler
@@ -25,6 +27,7 @@ KEY_INTERVAL = "auto_crawl_interval_minutes"
 KEY_LAST_RUN = "auto_crawl_last_run_at"
 MIN_INTERVAL_MINUTES = 5
 MAX_INTERVAL_MINUTES = 24 * 60
+_DATABASE_JOB_LOCK_ID = 0x53414A48414E4557
 
 _job_lock = Lock()
 _current: dict[str, Optional[str]] = {"name": None, "started_at": None}
@@ -38,18 +41,56 @@ def job_status() -> dict[str, Any]:
     }
 
 
+@contextmanager
+def _database_job_lock() -> Iterator[bool]:
+    """Prevent heavy jobs from overlapping across API and worker processes."""
+    if database.engine.dialect.name != "postgresql":
+        yield True
+        return
+
+    connection = database.engine.connect()
+    acquired = False
+    try:
+        acquired = bool(
+            connection.execute(
+                text("SELECT pg_try_advisory_lock(:lock_id)"),
+                {"lock_id": _DATABASE_JOB_LOCK_ID},
+            ).scalar()
+        )
+        connection.commit()
+        yield acquired
+    finally:
+        try:
+            if acquired:
+                unlocked = connection.execute(
+                    text("SELECT pg_advisory_unlock(:lock_id)"),
+                    {"lock_id": _DATABASE_JOB_LOCK_ID},
+                ).scalar()
+                connection.commit()
+                if not unlocked:
+                    logger.error("PostgreSQL job lock was not held during release; discarding connection")
+                    connection.invalidate()
+        finally:
+            connection.close()
+
+
 def _run_exclusive(name: str, fn: Callable[[], Any]) -> bool:
-    """Run `fn` unless another job holds the lock. Returns whether it ran."""
+    """Run `fn` unless another process or job holds the shared lock."""
     if not _job_lock.acquire(blocking=False):
         logger.info("%s skipped: %s is already running", name, _current["name"])
         return False
     _current["name"] = name
     _current["started_at"] = datetime.datetime.utcnow().isoformat()
     try:
-        fn()
+        with _database_job_lock() as acquired:
+            if not acquired:
+                logger.info("%s skipped: another process holds the database job lock", name)
+                return False
+            fn()
     except Exception:  # noqa: BLE001
         logger.exception("%s job failed", name)
         _mark_stale_crawl_runs()
+        return False
     finally:
         _current["name"] = None
         _current["started_at"] = None
@@ -150,8 +191,15 @@ def run_auto_crawl_if_due() -> bool:
         due, _reason, _state = check_auto_crawl_due(db)
         if not due:
             return False
-        # Stamp before running so a second pinger does not start a duplicate.
-        set_setting(db, KEY_LAST_RUN, datetime.datetime.utcnow().isoformat())
     finally:
         db.close()
-    return run_crawl_job()
+
+    def scheduled_crawl() -> None:
+        db = database.SessionLocal()
+        try:
+            set_setting(db, KEY_LAST_RUN, datetime.datetime.utcnow().isoformat())
+        finally:
+            db.close()
+        crawler.crawl_rss()
+
+    return _run_exclusive("crawl", scheduled_crawl)

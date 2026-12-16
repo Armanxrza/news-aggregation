@@ -49,10 +49,6 @@ body {
   min-height: 100vh;
 }
 
-a {
-  color: inherit;
-}
-
 button,
 a {
   -webkit-tap-highlight-color: transparent;

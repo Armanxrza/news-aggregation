@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { StoryDTO } from "@/lib/api";
 import { BiasBar } from "@/components/BiasBar";
 import { NewsImage } from "@/components/NewsImage";
+import { SaveStoryButton } from "@/components/SaveStoryButton";
 import { formatTimeAgo } from "@/lib/utils";
 
 export type StoryCardData = Pick<
@@ -29,13 +30,7 @@ function povClass(pov: string) {
   return "text-foreground/70";
 }
 
-export function StoryCard({
-  story,
-  featured = false,
-}: {
-  story: StoryCardData;
-  featured?: boolean;
-}) {
+export function StoryCard({ story, featured = false }: { story: StoryCardData; featured?: boolean }) {
   const critical = story.bias_left_pct ?? story.gov_counts?.critical ?? 0;
   const neutral = story.bias_center_pct ?? story.gov_counts?.neutral ?? 0;
   const supportive = story.bias_right_pct ?? story.gov_counts?.supportive ?? 0;
@@ -50,14 +45,13 @@ export function StoryCard({
     </div>
   );
 
-  const framing =
-    story.coverage_sufficient === false ? (
-      <p className="text-xs text-foreground/55">
-        {story.bias_note || "Not enough related coverage to show bias."}
-      </p>
-    ) : (
-      <BiasBar left={critical} center={neutral} right={supportive} className="max-w-md" compact={!featured} />
-    );
+  const framing = story.coverage_sufficient === false ? (
+    <p className="text-xs text-foreground/55">
+      {story.bias_note || "Not enough related coverage to show bias."}
+    </p>
+  ) : (
+    <BiasBar left={critical} center={neutral} right={supportive} className="max-w-md" compact={!featured} />
+  );
 
   const outlets =
     story.coverage_sufficient !== false && story.source_bias && story.source_bias.length > 0 ? (
@@ -83,45 +77,45 @@ export function StoryCard({
 
   if (featured) {
     return (
+      <article className="relative border-b border-foreground/30 pb-6">
+        <SaveStoryButton story={story} />
+        <Link
+          href={`/story/${story.id}`}
+          className={`group grid items-start gap-5 pr-12 ${image ? "md:grid-cols-[minmax(0,1.4fr)_minmax(200px,0.85fr)]" : ""}`}
+        >
+          <div className="min-w-0 space-y-3">
+            {meta}
+            <h2 className="max-w-3xl font-serif text-3xl font-semibold leading-[1.15] group-hover:underline group-hover:decoration-foreground/35 group-hover:underline-offset-4 sm:text-4xl">
+              {story.ai_headline}
+            </h2>
+            {outlets}
+            {framing}
+          </div>
+          {image}
+        </Link>
+      </article>
+    );
+  }
+
+  return (
+    <article className="relative border-b border-foreground/15 py-4">
+      <SaveStoryButton story={story} />
       <Link
         href={`/story/${story.id}`}
-        className={
-          image
-            ? "group grid items-start gap-5 border-b border-foreground/30 pb-6 md:grid-cols-[minmax(0,1.4fr)_minmax(200px,0.85fr)]"
-            : "group block border-b border-foreground/30 pb-6"
-        }
+        className={`group grid items-start gap-4 pr-12 ${
+          image ? "grid-cols-[6.5rem_minmax(0,1fr)] sm:grid-cols-[8.75rem_minmax(0,1fr)]" : ""
+        }`}
       >
-        <div className="min-w-0 space-y-3">
+        {image}
+        <div className="flex min-w-0 flex-col justify-center gap-1.5">
           {meta}
-          <h2 className="max-w-3xl font-serif text-3xl font-semibold leading-[1.15] group-hover:underline group-hover:decoration-foreground/35 group-hover:underline-offset-4 sm:text-4xl">
+          <h2 className="font-serif text-lg font-semibold leading-snug group-hover:underline group-hover:decoration-foreground/35 group-hover:underline-offset-2 sm:text-xl">
             {story.ai_headline}
           </h2>
           {outlets}
           {framing}
         </div>
-        {image}
       </Link>
-    );
-  }
-
-  return (
-    <Link
-      href={`/story/${story.id}`}
-      className={
-        image
-          ? "group grid grid-cols-[6.5rem_minmax(0,1fr)] items-start gap-4 border-b border-foreground/15 py-4 sm:grid-cols-[8.75rem_minmax(0,1fr)]"
-          : "group block border-b border-foreground/15 py-4"
-      }
-    >
-      {image}
-      <div className="flex min-w-0 flex-col justify-center gap-1.5">
-        {meta}
-        <h2 className="font-serif text-lg font-semibold leading-snug group-hover:underline group-hover:decoration-foreground/35 group-hover:underline-offset-2 sm:text-xl">
-          {story.ai_headline}
-        </h2>
-        {outlets}
-        {framing}
-      </div>
-    </Link>
+    </article>
   );
 }

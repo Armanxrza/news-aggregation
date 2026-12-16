@@ -2,7 +2,9 @@
  * Typed API client for the SajhaNews backend.
  */
 
-const rawApiBase = (process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000").trim();
+const rawApiBase = typeof window === "undefined"
+  ? (process.env.BACKEND_INTERNAL_URL || process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000").trim()
+  : (process.env.NEXT_PUBLIC_API_BASE || window.location.origin).trim();
 export const API_BASE = (
   rawApiBase.startsWith("http://") || rawApiBase.startsWith("https://") || rawApiBase.startsWith("/")
     ? rawApiBase

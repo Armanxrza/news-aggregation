@@ -95,7 +95,10 @@ async def start_background_services():
     finally:
         db.close()
 
-    crawl_task = asyncio.create_task(auto_crawl_loop())
+    if config.ENABLE_CRAWL_SCHEDULER:
+        crawl_task = asyncio.create_task(auto_crawl_loop())
+    else:
+        logger.info("In-process crawl scheduler disabled; scheduled crawls belong to the dedicated worker")
 
 
 @app.on_event("shutdown")
@@ -1409,12 +1412,7 @@ def auto_crawl_tick(
     db: Session = Depends(get_db),
     _: None = Depends(require_admin),
 ):
-    """Cron-friendly: crawl only if Auto Crawl is on and the interval has elapsed.
-
-    Free hosting sleeps idle web services, so an external scheduler (see
-    .github/workflows/auto-crawl.yml) calls this to wake the API and honour
-    the Auto Crawl switch set in the Admin panel.
-    """
+    """Compatibility endpoint for external schedulers; the VPS worker is preferred."""
     due, reason, state = jobs.check_auto_crawl_due(db)
     if due:
         background_tasks.add_task(jobs.run_auto_crawl_if_due)

@@ -1,0 +1,94 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sajhanews
+      POSTGRES_USER: sajhanews
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sajhanews -d sajhanews"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://sajhanews:${POSTGRES_PASSWORD}@db:5432/sajhanews
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env}
+      ADMIN_AUTH_DISABLED: "false"
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      ENABLE_CRAWL_SCHEDULER: "false"
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-false}
+      FRAMING_ENABLED: ${FRAMING_ENABLED:-false}
+      EVENT_RERANKER_ENABLED: ${EVENT_RERANKER_ENABLED:-false}
+      NEPALI_NER_ENABLED: ${NEPALI_NER_ENABLED:-false}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        BACKEND_INTERNAL_URL: http://api:8000
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+      BACKEND_INTERNAL_URL: http://api:8000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  crawler-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "worker.py"]
+    profiles: ["worker"]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 2m
+    environment:
+      DATABASE_URL: postgresql://sajhanews:${POSTGRES_PASSWORD}@db:5432/sajhanews
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env}
+      ENABLE_CRAWL_SCHEDULER: "false"
+      WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-30}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-false}
+      FRAMING_ENABLED: ${FRAMING_ENABLED:-false}
+      EVENT_RERANKER_ENABLED: ${EVENT_RERANKER_ENABLED:-false}
+      NEPALI_NER_ENABLED: ${NEPALI_NER_ENABLED:-false}
+      ANALYZE_ON_CRAWL: ${ANALYZE_ON_CRAWL:-true}
+      ANALYZE_CLAIMS_ON_CRAWL: ${ANALYZE_CLAIMS_ON_CRAWL:-false}
+      CRAWL_ENTRIES_PER_FEED: ${CRAWL_ENTRIES_PER_FEED:-15}
+      CRAWL_FETCH_WORKERS: ${CRAWL_FETCH_WORKERS:-4}
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-10}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

@@ -49,4 +49,4 @@ The optional cross-encoder path uses the existing multilingual mDeBERTa XNLI zer
 
 ## Deployment requirements
 
-SQLite is suitable for local use. Production needs a persistent managed database. The current free Render API process disables model weights and can sleep, so its in-process crawl scheduler is not an always-on ingestion service. Continuous automated ingestion requires an always-on API/worker or a scheduled worker sharing the persistent database. Configure model flags only after measuring warm-start memory on the target instance.
+SQLite is suitable for local use. Production needs a persistent PostgreSQL database shared by the Render API and the dedicated Docker crawler worker on the VPS. Keep Render's in-process scheduler disabled; the worker polls the saved Auto Crawl setting. PostgreSQL advisory locking prevents a worker crawl from overlapping an API-triggered crawl or re-cluster. The worker starts with model-backed analysis disabled and a conservative per-feed limit; raise resource use only after measuring VPS memory and crawl duration.
