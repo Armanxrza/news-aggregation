@@ -79,7 +79,7 @@ The home page, bias view and search request `min_sources=3`. A story counts a so
 
 ### Auto crawl
 
-The Admin page has an **Auto crawl** switch and interval (5 minutes to 24 hours). The setting is stored in the database. Render's free web service sleeps when idle, so the switch alone cannot wake it: the included workflow `.github/workflows/auto-crawl.yml` runs every 15 minutes, wakes the API and calls `POST /api/auto-crawl/tick`, which crawls only if Auto crawl is on and the interval has elapsed. Add two repository secrets: `SAJHA_API_URL` (for example `https://sajhanews-api.onrender.com`) and `ADMIN_API_KEY` (the API service's key). The schedule needs a persistent `DATABASE_URL`.
+The Admin page has an **Auto crawl** switch and interval (5 minutes to 24 hours). The setting is stored in the database. The Render blueprint enables it by default so a new deployment starts collecting stories; admins can turn it off from the Admin page. On an existing deployment with Auto crawl already saved as off, turn it on once in Admin—the saved setting takes precedence over the deployment default. Render's free web service sleeps when idle, so the included workflow `.github/workflows/auto-crawl.yml` runs every 15 minutes, wakes the API and calls `POST /api/auto-crawl/tick`, which crawls only if Auto crawl is on and the interval has elapsed. Add two repository secrets: `SAJHA_API_URL` (for example `https://sajhanews-api.onrender.com`) and `ADMIN_API_KEY` (the API service's key). The schedule needs a persistent `DATABASE_URL`.
 
 ## Evaluation and regression tests
 
@@ -103,7 +103,7 @@ Authorized admins can merge stories, split articles, move an article, correct a 
 - Set `ADMIN_AUTH_DISABLED=false`, use a generated `ADMIN_API_KEY`, and restrict `CORS_ORIGINS` to the frontend origin.
 - Configure `DATABASE_URL` to a persistent managed database. SQLite on an ephemeral web-service filesystem can lose articles on restart.
 - The current Render blueprint keeps heavyweight transformer weights disabled on the free-sized API process. It uses the bundled, CPU-light bilingual framing classifier and conservative event-frame matching; multilingual embeddings and transformer reranking require a larger instance.
-- The Render API does not start a full crawl during boot. Trigger crawls from the Admin page; the in-process scheduler can be enabled on a suitably sized, always-on instance. A sleeping free web service is not an always-on crawler, and reliable scheduled collection needs a separate worker or cron job plus shared persistent storage.
+- The Render blueprint starts the in-process scheduler by default; the first crawl is due shortly after startup. The GitHub Actions workflow wakes the free service between requests, while the Admin page can disable or adjust the schedule. Reliable collection still requires a persistent `DATABASE_URL`.
 - RSS article text is stored as inert text, and no arbitrary page-scraping URL or article-provided prompt is sent to a generative model.
 - Story summaries are extractive and attributed to their source. Claim statuses are cross-outlet consistency assistance, not independent fact-checker verdicts.
 

@@ -53,8 +53,11 @@ jobs:
           SAJHA_API_URL: ${{ secrets.SAJHA_API_URL }}
           ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
         run: |
-          curl --fail --silent --show-error --max-time 60 \
+          response=$(curl --fail --silent --show-error --max-time 60 \
             -X POST \
             -H "X-Admin-Key: $ADMIN_API_KEY" \
-            "$SAJHA_API_URL/api/auto-crawl/tick"
-          echo
+            "$SAJHA_API_URL/api/auto-crawl/tick")
+          echo "$response"
+          if printf '%s' "$response" | jq -e '.enabled == false' > /dev/null; then
+            echo "::warning::Auto crawl is disabled. Enable it in the Admin page to collect stories on schedule."
+          fi

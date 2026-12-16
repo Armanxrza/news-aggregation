@@ -37,6 +37,7 @@ export default async function Home({
   const topicLinks = ["All", "Nepal", "Politics", "Business", "Sports", "World"];
   const totalPages = Math.max(1, Math.ceil(pageData.total / pageSize));
   const [featured, ...rest] = pageData.items;
+  const hasFilters = Boolean(topic || lang || search);
 
   function pageHref(page: number) {
     const params = new URLSearchParams();
@@ -127,7 +128,47 @@ export default async function Home({
       {fetchError ? (
         <p className="text-sm text-accent">Can’t reach the API. Start the backend on port 8000.</p>
       ) : pageData.items.length === 0 ? (
-        <p className="py-12 text-sm text-foreground/55">No stories yet.</p>
+        <section
+          className="border border-border bg-surface px-5 py-10 sm:px-8"
+          role="status"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wide text-foreground/50">
+            Coverage feed
+          </p>
+          <h2 className="mt-2 font-serif text-2xl font-semibold">
+            {hasFilters ? "No stories match these filters" : "No stories yet"}
+          </h2>
+          <p className="mt-3 max-w-xl text-sm text-foreground/65">
+            {hasFilters
+              ? "Try clearing the topic, language, or search filters."
+              : "Stories appear here after a crawl collects reports from at least three independent sources."}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-4 text-sm">
+            {hasFilters ? (
+              <Link
+                href="/"
+                className="underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+              >
+                Clear filters
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/sources"
+                  className="underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+                >
+                  Browse monitored sources
+                </Link>
+                <Link
+                  href="/admin"
+                  className="underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+                >
+                  Admin dashboard
+                </Link>
+              </>
+            )}
+          </div>
+        </section>
       ) : (
         <div>
           {currentPage === 1 && featured && <StoryCard story={featured} featured />}

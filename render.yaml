@@ -34,11 +34,10 @@ services:
       # SQLite on a web service is wiped on every deploy, which loses all stories.
       - key: DATABASE_URL
         sync: false
-      # Auto Crawl is switched on/off from the Admin panel. The in-process timer
-      # only works while the free service is awake; .github/workflows/auto-crawl.yml
-      # wakes it and calls POST /api/auto-crawl/tick on a schedule.
+      # Start collecting stories by default; admins can disable Auto Crawl from
+      # the Admin panel. The GitHub workflow wakes the free service and ticks it.
       - key: ENABLE_CRAWL_SCHEDULER
-        value: "false"
+        value: "true"
       - key: CRAWL_ENTRIES_PER_FEED
         value: "30"
       - key: CRAWL_FETCH_WORKERS
