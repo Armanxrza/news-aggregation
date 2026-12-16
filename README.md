@@ -20,6 +20,18 @@ The E5 model card reports 100 supported languages and explicitly cautions that l
 
 ## Local setup
 
+### Docker
+
+With Docker Compose v2.24 or newer, start the API and Next.js frontend together; Compose waits for the API health check before starting the frontend and keeps SQLite data in a named volume:
+
+```powershell
+docker compose up --build
+```
+
+Open the UI at `http://localhost:3000`, the API at `http://localhost:8000`, and API docs at `http://localhost:8000/docs`. Both ports are bound to localhost. Compose uses the lightweight built-in analysis fallbacks; optional transformer packages and model downloads are not included.
+
+The database volume survives container restarts and `docker compose down`. To remove it and all local articles, run `docker compose down --volumes`. Backend settings are optional: copy `backend/.env.example` to `backend/.env` to customize them, and replace its example admin/auth keys before exposing the app beyond your machine. Environment files are not copied into the images.
+
 ### Backend
 
 ```powershell
@@ -44,11 +56,11 @@ The first model-backed analysis downloads weights and needs additional memory. I
 
 ```powershell
 cd frontend
-copy .env.example .env.local
 npm install
 npm run dev
 ```
 
+For a non-default API address, set `NEXT_PUBLIC_API_BASE` before building or starting the frontend.
 Backend docs are at `http://127.0.0.1:8000/docs`; the UI is at `http://localhost:3000`.
 
 ### Crawl
@@ -70,6 +82,8 @@ The home page, bias view and search request `min_sources=3`. A story counts a so
 The Admin page has an **Auto crawl** switch and interval (5 minutes to 24 hours). The setting is stored in the database. Render's free web service sleeps when idle, so the switch alone cannot wake it: the included workflow `.github/workflows/auto-crawl.yml` runs every 15 minutes, wakes the API and calls `POST /api/auto-crawl/tick`, which crawls only if Auto crawl is on and the interval has elapsed. Add two repository secrets: `SAJHA_API_URL` (for example `https://sajhanews-api.onrender.com`) and `ADMIN_API_KEY` (the API service's key). The schedule needs a persistent `DATABASE_URL`.
 
 ## Evaluation and regression tests
+
+GitHub Actions runs the backend regression suite, builds the frontend, and builds and smoke-tests the Docker Compose services on pushes and pull requests. Validation does not need deployment credentials.
 
 ```powershell
 cd backend
