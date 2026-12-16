@@ -20,8 +20,11 @@ const sourceSerif = Source_Serif_4({
 });
 
 export const metadata: Metadata = {
-  title: "SajhaNews",
-  description: "See how Nepali and international outlets cover the same stories.",
+  title: {
+    default: "SajhaNews — The news, seen together",
+    template: "%s | SajhaNews",
+  },
+  description: "Compare how independent Nepali and international outlets cover the same stories.",
   icons: { icon: "/logo.svg", shortcut: "/logo.svg", apple: "/logo.svg" },
 };
 
@@ -30,21 +33,23 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className={`${sourceSans.variable} ${sourceSerif.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col bg-background text-foreground">
         <AuthProvider>
-        <header className="border-b border-foreground bg-background">
+        <header className="border-b-2 border-foreground bg-background">
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-1 pt-6">
+            <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 pt-5 sm:pt-7">
               <Link
                 href="/"
-                className="font-serif text-[2.05rem] font-semibold leading-none tracking-tight whitespace-nowrap"
+                className="group flex items-end gap-3 font-serif text-[2.05rem] font-semibold leading-none tracking-tight whitespace-nowrap"
               >
-                <span className="text-accent">S</span>ajhaNews
+                <span className="relative"><span className="text-accent">S</span>ajhaNews<span className="absolute -bottom-2 left-0 h-0.5 w-8 bg-accent transition-[width] group-hover:w-full" /></span>
               </Link>
-              <div className="flex items-baseline gap-5">
-                <p className="hidden text-sm text-foreground/60 sm:block">Nepal coverage, compared</p>
+              <div className="flex items-center gap-5">
+                <p className="hidden items-center gap-2 text-xs uppercase tracking-[0.12em] text-foreground/50 sm:flex">
+                  <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+                  Nepal coverage, compared
+                </p>
                 <AuthStatus />
               </div>
             </div>
-            <div className="mt-3 h-px w-10 bg-accent" aria-hidden="true" />
             <div className="hidden sm:block">
               <SiteNav />
             </div>

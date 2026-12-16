@@ -10,6 +10,7 @@ import datetime
 import importlib
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -249,6 +250,37 @@ def test_tick_waits_for_the_interval(api, monkeypatch):
     response = client.post("/api/auto-crawl/tick", headers=headers).json()
     assert response["started"] is False
     assert started == []
+
+
+def test_job_is_skipped_when_another_process_holds_database_lock(api, monkeypatch):
+    _, jobs, _ = api
+    ran: list[bool] = []
+
+    @contextmanager
+    def lock_unavailable():
+        yield False
+
+    monkeypatch.setattr(jobs, "_database_job_lock", lock_unavailable)
+    assert jobs._run_exclusive("crawl", lambda: ran.append(True)) is False
+    assert ran == []
+    assert jobs.is_busy() is False
+
+
+def test_skipped_scheduled_crawl_does_not_consume_interval(api, monkeypatch):
+    _, jobs, _ = api
+    import database
+
+    with database.SessionLocal() as db:
+        jobs.write_auto_crawl(db, enabled=True, interval_minutes=15)
+
+    @contextmanager
+    def lock_unavailable():
+        yield False
+
+    monkeypatch.setattr(jobs, "_database_job_lock", lock_unavailable)
+    assert jobs.run_auto_crawl_if_due() is False
+    with database.SessionLocal() as db:
+        assert database.get_setting(db, jobs.KEY_LAST_RUN) is None
 
 
 def test_public_stories_can_require_three_sources(api):
